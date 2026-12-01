@@ -1,8 +1,10 @@
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+
 const fs = require('fs');
 const express = require('express');
 const cors = require('cors');
-const db = require('./db');
+const { client, initDb } = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -28,85 +30,100 @@ function validateNote(body) {
   return { title: t, content: c };
 }
 
+// Wrap async handlers so thrown errors reach the central error handler.
+const wrap = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
+
 // ---- routes ----
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, time: new Date().toISOString() });
 });
 
-app.get('/api/notes', (_req, res) => {
-  const notes = db
-    .prepare(`SELECT ${SELECT_COLS} FROM notes ORDER BY id DESC`)
-    .all();
-  res.json(notes);
-});
+app.get('/api/notes', wrap(async (_req, res) => {
+  const result = await client.execute(
+    `SELECT ${SELECT_COLS} FROM notes ORDER BY id DESC`
+  );
+  res.json(result.rows);
+}));
 
-app.get('/api/notes/:id', (req, res) => {
+app.get('/api/notes/:id', wrap(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid id' });
 
-  const note = db
-    .prepare(`SELECT ${SELECT_COLS} FROM notes WHERE id = ?`)
-    .get(id);
+  const result = await client.execute({
+    sql: `SELECT ${SELECT_COLS} FROM notes WHERE id = ?`,
+    args: [id]
+  });
+  const note = result.rows[0];
   if (!note) return res.status(404).json({ error: 'Note not found' });
   res.json(note);
-});
+}));
 
-app.post('/api/notes', (req, res) => {
+app.post('/api/notes', wrap(async (req, res) => {
   const v = validateNote(req.body);
   if (v.error) return res.status(400).json({ error: v.error });
 
-  const info = db
-    .prepare('INSERT INTO notes (title, content) VALUES (?, ?)')
-    .run(v.title, v.content);
+  const result = await client.execute({
+    sql: 'INSERT INTO notes (title, content) VALUES (?, ?)',
+    args: [v.title, v.content]
+  });
+  const id = Number(result.lastInsertRowid);
 
-  const note = db
-    .prepare(`SELECT ${SELECT_COLS} FROM notes WHERE id = ?`)
-    .get(info.lastInsertRowid);
-  res.status(201).json(note);
-});
+  const created = await client.execute({
+    sql: `SELECT ${SELECT_COLS} FROM notes WHERE id = ?`,
+    args: [id]
+  });
+  res.status(201).json(created.rows[0]);
+}));
 
-app.put('/api/notes/:id', (req, res) => {
+app.put('/api/notes/:id', wrap(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid id' });
 
-  const exists = db.prepare('SELECT id FROM notes WHERE id = ?').get(id);
-  if (!exists) return res.status(404).json({ error: 'Note not found' });
+  const exists = await client.execute({
+    sql: 'SELECT id FROM notes WHERE id = ?',
+    args: [id]
+  });
+  if (exists.rows.length === 0) return res.status(404).json({ error: 'Note not found' });
 
   const v = validateNote(req.body);
   if (v.error) return res.status(400).json({ error: v.error });
 
-  db.prepare(
-    "UPDATE notes SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?"
-  ).run(v.title, v.content, id);
+  await client.execute({
+    sql: "UPDATE notes SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?",
+    args: [v.title, v.content, id]
+  });
 
-  const note = db
-    .prepare(`SELECT ${SELECT_COLS} FROM notes WHERE id = ?`)
-    .get(id);
-  res.json(note);
-});
+  const updated = await client.execute({
+    sql: `SELECT ${SELECT_COLS} FROM notes WHERE id = ?`,
+    args: [id]
+  });
+  res.json(updated.rows[0]);
+}));
 
-app.delete('/api/notes/:id', (req, res) => {
+app.delete('/api/notes/:id', wrap(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid id' });
 
-  const info = db.prepare('DELETE FROM notes WHERE id = ?').run(id);
-  if (info.changes === 0) return res.status(404).json({ error: 'Note not found' });
+  const result = await client.execute({
+    sql: 'DELETE FROM notes WHERE id = ?',
+    args: [id]
+  });
+  if (result.rowsAffected === 0) return res.status(404).json({ error: 'Note not found' });
   res.status(204).end();
-});
+}));
 
-// 404 for unknown /api paths (must stay above static serving)
+// 404 for unknown /api paths (must sit above static + error handler)
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
-// Serve the built Vue app if client/dist exists (production / single-service mode).
-// No catch-all route here on purpose — the app has no Vue Router, so only `/` is a
-// client route. If you add vue-router later, add a SPA fallback after this block.
+// Serve the built Vue app if present (single-service / production mode)
 const clientDist = path.join(__dirname, '..', 'client', 'dist');
 if (fs.existsSync(clientDist)) {
   app.use(express.static(clientDist));
   console.log(`Serving client from ${clientDist}`);
 } else {
-  console.log('No client/dist found — API-only mode (run `npm run build` to enable UI)');
+  console.log('No client/dist found — API-only mode');
 }
 
 // central error handler (incl. malformed JSON)
@@ -118,6 +135,13 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Internal server error' });
 });
 
-app.listen(PORT, () => {
-  console.log(`SFMS listening on http://localhost:${PORT}`);
-});
+initDb()
+  .then(() => {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`SFMS listening on http://localhost:${PORT}`);
+    });
+  })
+  .catch((e) => {
+    console.error('Failed to init DB:', e);
+    process.exit(1);
+  });

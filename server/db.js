@@ -1,23 +1,24 @@
-const path = require('path');
-const fs = require('fs');
-const Database = require('better-sqlite3');
+const { createClient } = require('@libsql/client');
 
-// DB_PATH env override is used on Railway (volume mount path).
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'notes.sqlite');
+const url = process.env.TURSO_DATABASE_URL;
+const authToken = process.env.TURSO_AUTH_TOKEN;
 
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+if (!url) {
+  throw new Error('TURSO_DATABASE_URL is not set (see server/.env)');
+}
 
-const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
+const client = createClient({ url, authToken });
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS notes (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    title      TEXT NOT NULL,
-    content    TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-`);
+async function initDb() {
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS notes (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      title      TEXT NOT NULL,
+      content    TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+}
 
-module.exports = db;
+module.exports = { client, initDb };
