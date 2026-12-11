@@ -3,7 +3,6 @@
 A minimal full-stack notes manager with CRUD (create, read, update, delete).
 
 **Live demo:** [<https://sfms-l0oj.onrender.com/>](https://sfms-l0oj.onrender.com/)
-**Repository:** [<https://github.com/yapmk/SFMS.git>](https://github.com/yapmk/SFMS.git)
 
 ## Tech Stack
 
